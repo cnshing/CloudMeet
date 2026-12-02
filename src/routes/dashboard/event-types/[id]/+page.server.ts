@@ -7,6 +7,7 @@ import type { PageServerLoad, Actions } from './$types';
 import { getCurrentUser } from '$lib/server/auth';
 import { validateLength, validateFields, MAX_LENGTHS } from '$lib/server/validation';
 import { convertToMinutes, convertToDays, minutesToFriendlyUnit, daysToFriendlyUnit } from '$lib/server/scheduling-limits';
+import { getRulesForScope, parseWeeklyScheduleInput, replaceWeeklyRules, type WeeklyRule } from '$lib/server/availability-rules';
 
 
 export const load: PageServerLoad = async (event) => {
@@ -25,9 +26,9 @@ export const load: PageServerLoad = async (event) => {
 
 	// Get user info for calendar connection status and settings
 	const user = await db
-		.prepare('SELECT google_refresh_token, outlook_refresh_token, settings FROM users WHERE id = ?')
+		.prepare('SELECT google_refresh_token, outlook_refresh_token, settings, timezone FROM users WHERE id = ?')
 		.bind(userId)
-		.first<{ google_refresh_token: string | null; outlook_refresh_token: string | null; settings: string | null }>();
+		.first<{ google_refresh_token: string | null; outlook_refresh_token: string | null; settings: string | null; timezone: string | null }>();
 
 	// Check if Microsoft OAuth is configured
 	const outlookConfigured = !!(event.platform?.env?.MICROSOFT_CLIENT_ID && event.platform?.env?.MICROSOFT_CLIENT_SECRET);
@@ -48,7 +49,8 @@ export const load: PageServerLoad = async (event) => {
 		.prepare(
 			`SELECT id, name, slug, duration_minutes as duration, description, is_active, is_listed, cover_image,
 				availability_calendars, invite_calendar,
-				min_notice_enabled, min_notice_minutes, booking_window_enabled, booking_window_days
+				min_notice_enabled, min_notice_minutes, booking_window_enabled, booking_window_days,
+				custom_schedule_enabled
 			FROM event_types
 			WHERE id = ? AND user_id = ?`
 		)
@@ -68,12 +70,18 @@ export const load: PageServerLoad = async (event) => {
 			min_notice_minutes: number | null;
 			booking_window_enabled: number | null;
 			booking_window_days: number | null;
+			custom_schedule_enabled: number | null;
 		}>();
 
 
 	if (!eventType) {
 		throw error(404, 'Event type not found');
 	}
+
+	// Weekly schedule: global rules for the summary, and this event's own rules for the editor.
+	// If the event has no saved rules yet, pre-fill the editor from the global schedule.
+	const globalRules = await getRulesForScope(db, userId, null);
+	const eventRules = await getRulesForScope(db, userId, eventTypeId);
 
 	// Convert stored minutes/days back to friendliest unit for editor display
 	const minNoticeFriendly = minutesToFriendlyUnit(eventType.min_notice_minutes ?? 4320);
@@ -89,7 +97,10 @@ export const load: PageServerLoad = async (event) => {
 		outlookConnected: !!user?.outlook_refresh_token,
 		outlookConfigured,
 		defaultAvailabilityCalendars: userSettings.defaultAvailabilityCalendars,
-		defaultInviteCalendar: userSettings.defaultInviteCalendar
+		defaultInviteCalendar: userSettings.defaultInviteCalendar,
+		globalRules,
+		scheduleRules: eventRules.length > 0 ? eventRules : globalRules,
+		timezone: user?.timezone || 'UTC'
 	};
 };
 
@@ -140,6 +151,9 @@ export const actions: Actions = {
 		const bookingWindowValue = parseFloat(formData.get('booking_window_value')?.toString() || '30');
 		const bookingWindowUnit = formData.get('booking_window_unit')?.toString() || 'days';
 
+		// Custom weekly schedule (off by default -> uses global schedule)
+		const customScheduleEnabled = formData.get('custom_schedule_enabled') === 'on';
+
 		if (!name || !slug || !duration) {
 			return fail(400, { error: 'Missing required fields' });
 		}
@@ -167,6 +181,23 @@ export const actions: Actions = {
 			return fail(400, { error: 'Booking window cannot exceed 2 years' });
 		}
 
+
+		// Validate custom weekly schedule
+		let customRules: WeeklyRule[] = [];
+		if (customScheduleEnabled) {
+			const scheduleJson = formData.get('weekly_schedule');
+			if (!scheduleJson || typeof scheduleJson !== 'string') {
+				return fail(400, { error: 'Invalid schedule data' });
+			}
+			const parsed = parseWeeklyScheduleInput(scheduleJson);
+			if (parsed.error !== undefined) {
+				return fail(400, { error: parsed.error });
+			}
+			if (parsed.rules.length === 0) {
+				return fail(400, { error: 'Enable at least one day or turn off the custom schedule' });
+			}
+			customRules = parsed.rules;
+		}
 
 		// Validate input lengths
 		const lengthError = validateFields([
@@ -203,7 +234,8 @@ export const actions: Actions = {
 					`UPDATE event_types
 					SET name = ?, slug = ?, duration_minutes = ?, description = ?, is_active = ?, is_listed = ?, cover_image = ?,
 						availability_calendars = ?, invite_calendar = ?,
-						min_notice_enabled = ?, min_notice_minutes = ?, booking_window_enabled = ?, booking_window_days = ?
+						min_notice_enabled = ?, min_notice_minutes = ?, booking_window_enabled = ?, booking_window_days = ?,
+						custom_schedule_enabled = ?
 					WHERE id = ? AND user_id = ?`
 				)
 				.bind(
@@ -220,11 +252,17 @@ export const actions: Actions = {
 					minNoticeMinutes,
 					bookingWindowEnabled ? 1 : 0,
 					bookingWindowDays,
+					customScheduleEnabled ? 1 : 0,
 					eventTypeId,
 					userId
 				)
 				.run();
 
+			// Save this event's weekly schedule. When disabled, keep any stored rules so
+			// re-enabling restores them; the availability APIs ignore them while off.
+			if (customScheduleEnabled) {
+				await replaceWeeklyRules(db, userId, eventTypeId, customRules);
+			}
 
 			throw redirect(302, '/dashboard');
 		} catch (error: any) {
