@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.23.0/.schema/devbox.schema.json",
+  "packages": ["nodejs@22"],
+  "env": {
+    "WRANGLER_SEND_METRICS": "false"
+  },
+  "shell": {
+    "init_hook": [
+      "export PATH=\"$PWD/node_modules/.bin:$PATH\"",
+      "[ -d node_modules ] || npm ci"
+    ],
+    "scripts": {
+      "setup": ["npm ci", "npm run db:init"],
+      "dev": ["npm run dev"],
+      "dev:watch": ["npm run dev:watch"],
+      "build": ["npm run build"],
+      "db:init": ["npm run db:init"],
+      "deploy": ["npm run deploy"],
+      "email-preview": ["npm run email-preview"]
+    }
+  }
+}
