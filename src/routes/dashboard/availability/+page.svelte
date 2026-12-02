@@ -2,34 +2,14 @@
 	import { enhance } from '$app/forms';
 	import type { PageData, ActionData } from './$types';
 	import TimezoneSelector from '$lib/components/TimezoneSelector.svelte';
+	import WeeklyScheduleEditor, { buildAvailability } from '$lib/components/WeeklyScheduleEditor.svelte';
 	import { Alert, Button, Card } from '$lib/components/ui';
 	import { PageHeader, PageShell } from '$lib/components/layout';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
-	const daysOfWeek = [
-		{ id: 0, name: 'Sunday' },
-		{ id: 1, name: 'Monday' },
-		{ id: 2, name: 'Tuesday' },
-		{ id: 3, name: 'Wednesday' },
-		{ id: 4, name: 'Thursday' },
-		{ id: 5, name: 'Friday' },
-		{ id: 6, name: 'Saturday' }
-	];
-
 	// Initialize availability state from loaded data
-	let availability = $state(
-		daysOfWeek.map((day) => {
-			const existingRules = data.rules?.filter((r) => r.day_of_week === day.id) || [];
-			return {
-				day: day.id,
-				name: day.name,
-				enabled: existingRules.length > 0,
-				startTime: existingRules[0]?.start_time || '09:00',
-				endTime: existingRules[0]?.end_time || '17:00'
-			};
-		})
-	);
+	let availability = $state(buildAvailability(data.rules));
 
 	let saving = $state(false);
 	let showSuccess = $state(false);
@@ -148,50 +128,11 @@
 				<input type="hidden" name="rules" value={JSON.stringify(availability)} />
 				<input type="hidden" name="timezone" value={selectedTimezone} />
 
-				<div class="space-y-4">
-					{#each availability as day}
-						<div class="flex items-center gap-4 p-4 border border-border rounded-lg">
-							<div class="flex items-center min-w-[120px]">
-								<input
-									type="checkbox"
-									bind:checked={day.enabled}
-									class="h-4 w-4 text-primary rounded border-border-medium"
-									id="day-{day.day}"
-								/>
-								<label for="day-{day.day}" class="ml-2 font-medium text-foreground">
-									{day.name}
-								</label>
-							</div>
-							{#if day.enabled}
-								<div class="flex items-center gap-2 flex-1">
-									<input type="time" bind:value={day.startTime} class="px-3 py-2 border border-border-medium rounded-md text-sm" />
-									<span class="text-muted-foreground">to</span>
-									<input type="time" bind:value={day.endTime} class="px-3 py-2 border border-border-medium rounded-md text-sm" />
-								</div>
-							{:else}
-								<span class="text-subtle-foreground text-sm">Unavailable</span>
-							{/if}
-						</div>
-					{/each}
-				</div>
+				<WeeklyScheduleEditor bind:availability />
 
-				<div class="mt-6 flex gap-4">
-					<Button
-						type="submit"
-						disabled={saving}
-					>
+				<div class="mt-6">
+					<Button type="submit" disabled={saving}>
 						{saving ? 'Saving...' : 'Save Availability'}
-					</Button>
-					<Button
-						type="button"
-						onclick={() => {
-							availability = availability.map((day) => ({
-								...day, enabled: day.day >= 1 && day.day <= 5, startTime: '09:00', endTime: '17:00'
-							}));
-						}}
-						variant="outline"
-					>
-						Set Default Hours (Mon-Fri, 9-5)
 					</Button>
 				</div>
 			</form>

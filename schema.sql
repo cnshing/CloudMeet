@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS event_types (
     min_notice_minutes INTEGER DEFAULT 4320, -- 3 days
     booking_window_enabled BOOLEAN DEFAULT 0, -- limit how far in advance bookings can be made
     booking_window_days INTEGER DEFAULT 30, -- 1 month
+    custom_schedule_enabled BOOLEAN DEFAULT 0, -- use event-specific availability_rules instead of global
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE(user_id, slug)
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS availability_rules (
 
 CREATE INDEX idx_availability_rules_user ON availability_rules(user_id);
 CREATE INDEX idx_availability_rules_active ON availability_rules(user_id, is_active);
+CREATE INDEX idx_availability_rules_event_type ON availability_rules(event_type_id);
 
 -- Availability overrides (specific date exceptions)
 CREATE TABLE IF NOT EXISTS availability_overrides (

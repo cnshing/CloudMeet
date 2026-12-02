@@ -13,6 +13,7 @@ import type { RequestHandler } from './$types';
 import { getBusyTimes, getValidAccessToken } from '$lib/server/google-calendar';
 import { getOutlookBusyTimes, getValidOutlookAccessToken } from '$lib/server/outlook-calendar';
 import { getCurrentUser } from '$lib/server/auth';
+import { getWeeklyRules } from '$lib/server/availability-rules';
 import { getSchedulingLimits, isWithinSchedulingLimits } from '$lib/server/scheduling-limits';
 
 interface TimeSlot {
@@ -75,7 +76,8 @@ export const GET: RequestHandler = async (event) => {
 		const eventType = await db
 			.prepare(
 				`SELECT id, duration_minutes as duration, availability_calendars,
-					min_notice_enabled, min_notice_minutes, booking_window_enabled, booking_window_days
+					min_notice_enabled, min_notice_minutes, booking_window_enabled, booking_window_days,
+					custom_schedule_enabled
 				FROM event_types WHERE user_id = ? AND slug = ? AND is_active = 1`
 			)
 			.bind(user.id, eventSlug)
@@ -87,6 +89,7 @@ export const GET: RequestHandler = async (event) => {
 				min_notice_minutes: number | null;
 				booking_window_enabled: number | null;
 				booking_window_days: number | null;
+				custom_schedule_enabled: number | null;
 			}>();
 
 		if (!eventType) {
@@ -104,18 +107,10 @@ export const GET: RequestHandler = async (event) => {
 		const requestedDate = new Date(date);
 		const dayOfWeek = requestedDate.getDay();
 
-		// Get availability rules for this day
-		const availabilityRules = await db
-			.prepare(
-				`SELECT start_time, end_time
-				FROM availability_rules
-				WHERE user_id = ? AND day_of_week = ?
-				ORDER BY start_time`
-			)
-			.bind(user.id, dayOfWeek)
-			.all<{ start_time: string; end_time: string }>();
+		// Get availability rules for this day (event-specific schedule if enabled, else global)
+		const availabilityRules = await getWeeklyRules(db, user.id, eventType, dayOfWeek);
 
-		if (!availabilityRules.results || availabilityRules.results.length === 0) {
+		if (availabilityRules.length === 0) {
 			return json({ slots: [] });
 		}
 
@@ -234,7 +229,7 @@ export const GET: RequestHandler = async (event) => {
 
 		const now = new Date();
 
-		for (const rule of availabilityRules.results) {
+		for (const rule of availabilityRules) {
 			// Create start and end times in user's timezone, converted to UTC
 			let currentTime = createDateInTimezone(date, rule.start_time, userTimezone);
 			const endTime = createDateInTimezone(date, rule.end_time, userTimezone);

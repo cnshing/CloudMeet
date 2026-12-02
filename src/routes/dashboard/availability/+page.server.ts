@@ -5,6 +5,7 @@
 import { redirect, fail } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import { getCurrentUser } from '$lib/server/auth';
+import { getRulesForScope, parseWeeklyScheduleInput, replaceWeeklyRules } from '$lib/server/availability-rules';
 
 export const load: PageServerLoad = async (event) => {
 	const userId = await getCurrentUser(event);
@@ -18,21 +19,8 @@ export const load: PageServerLoad = async (event) => {
 		throw new Error('Database not available');
 	}
 
-	// Get existing availability rules
-	const rules = await db
-		.prepare(
-			`SELECT id, day_of_week, start_time, end_time
-			FROM availability_rules
-			WHERE user_id = ?
-			ORDER BY day_of_week, start_time`
-		)
-		.bind(userId)
-		.all<{
-			id: number;
-			day_of_week: number;
-			start_time: string;
-			end_time: string;
-		}>();
+	// Get existing global availability rules (event-specific rules are managed per event type)
+	const rules = await getRulesForScope(db, userId, null);
 
 	// Get user's timezone
 	const user = await db
@@ -41,7 +29,7 @@ export const load: PageServerLoad = async (event) => {
 		.first<{ timezone: string | null }>();
 
 	return {
-		rules: rules.results,
+		rules,
 		timezone: user?.timezone || 'UTC'
 	};
 };
@@ -67,9 +55,12 @@ export const actions: Actions = {
 			return fail(400, { error: 'Invalid rules data' });
 		}
 
-		try {
-			const rules = JSON.parse(rulesJson);
+		const parsed = parseWeeklyScheduleInput(rulesJson);
+		if (parsed.error !== undefined) {
+			return fail(400, { error: parsed.error });
+		}
 
+		try {
 			// Update user's timezone if provided
 			if (timezone && typeof timezone === 'string') {
 				await db
@@ -78,24 +69,8 @@ export const actions: Actions = {
 					.run();
 			}
 
-			// Delete existing rules
-			await db
-				.prepare('DELETE FROM availability_rules WHERE user_id = ?')
-				.bind(userId)
-				.run();
-
-			// Insert new rules
-			for (const rule of rules) {
-				if (!rule.enabled) continue;
-
-				await db
-					.prepare(
-						`INSERT INTO availability_rules (user_id, day_of_week, start_time, end_time)
-						VALUES (?, ?, ?, ?)`
-					)
-					.bind(userId, rule.day, rule.startTime, rule.endTime)
-					.run();
-			}
+			// Replace global rules only (event_type_id IS NULL)
+			await replaceWeeklyRules(db, userId, null, parsed.rules);
 
 			return { success: true };
 		} catch (error) {
