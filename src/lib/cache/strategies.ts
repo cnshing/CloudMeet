@@ -88,7 +88,7 @@ async function calculateAvailability(
 		const result = await ctx.db.prepare(`
 			SELECT day_of_week, start_time, end_time
 			FROM availability_rules
-			WHERE user_id = ?
+			WHERE user_id = ? AND event_type_id IS NULL
 		`).bind(userId).all();
 
 		rules = result.results as any[];

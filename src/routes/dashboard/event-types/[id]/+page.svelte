@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import type { PageData, ActionData } from './$types';
 	import SimpleWysiwyg from '$lib/components/SimpleWysiwyg.svelte';
+	import WeeklyScheduleEditor, { buildAvailability } from '$lib/components/WeeklyScheduleEditor.svelte';
 	import { Alert, Button, Card, FormField, Spinner } from '$lib/components/ui';
 	import { PageHeader, PageShell } from '$lib/components/layout';
 
@@ -24,6 +25,32 @@
 	let bookingWindowEnabled = $state(data.eventType.booking_window_enabled === 1);
 	let bookingWindowValue = $state(data.bookingWindowValue);
 	let bookingWindowUnit = $state<'days' | 'weeks' | 'months'>(data.bookingWindowUnit);
+
+	// Custom weekly schedule (pre-filled from this event's saved rules, or the global schedule)
+	let customScheduleEnabled = $state(data.eventType.custom_schedule_enabled === 1);
+	let scheduleAvailability = $state(buildAvailability(data.scheduleRules));
+
+	// Summarize the global schedule, grouping consecutive days with the same hours,
+	// e.g. "Mon–Fri 09:00–17:00"
+	const shortDayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+	function summarizeSchedule(rules: Array<{ day_of_week: number; start_time: string; end_time: string }>): string[] {
+		const byDay = buildAvailability(rules);
+		const groups: { from: number; to: number; hours: string }[] = [];
+		for (const day of byDay) {
+			if (!day.enabled) continue;
+			const hours = `${day.startTime}–${day.endTime}`;
+			const last = groups[groups.length - 1];
+			if (last && last.to === day.day - 1 && last.hours === hours) {
+				last.to = day.day;
+			} else {
+				groups.push({ from: day.day, to: day.day, hours });
+			}
+		}
+		return groups.map((g) =>
+			`${shortDayNames[g.from]}${g.to !== g.from ? `–${shortDayNames[g.to]}` : ''} ${g.hours}`
+		);
+	}
+	const globalScheduleSummary = summarizeSchedule(data.globalRules);
 
 	// Check which calendars are available
 
@@ -255,6 +282,37 @@
 							<p class="text-sm text-subtle-foreground">Connect a calendar in <a href="/dashboard" class="text-accent hover:underline">Dashboard Settings</a> to configure calendar options.</p>
 						</div>
 					{/if}
+
+					<!-- Weekly Schedule -->
+					<div class="border-t border-border pt-6">
+						<h3 class="text-sm font-medium text-foreground mb-4">Weekly Schedule</h3>
+						<!-- Show current global schedule -->
+						<div class="mb-4 p-3 bg-background rounded-lg text-sm border border-border">
+							<p class="text-muted-foreground mb-1"><span class="font-medium">Global schedule ({data.timezone}):</span></p>
+							{#if globalScheduleSummary.length > 0}
+								{#each globalScheduleSummary as line}
+									<p class="text-muted-foreground">{line}</p>
+								{/each}
+							{:else}
+								<p class="text-muted-foreground">No available hours set</p>
+							{/if}
+							<p class="text-xs text-subtle-foreground mt-2">This is your global weekly schedule. <a href="/dashboard/availability" class="text-accent hover:underline">Change in Availability</a></p>
+						</div>
+
+						<!-- Override checkbox -->
+						<div class="flex items-center mb-4">
+							<input type="checkbox" id="custom_schedule_enabled" name="custom_schedule_enabled" bind:checked={customScheduleEnabled} class="h-4 w-4 text-primary rounded border-border-medium" />
+							<label for="custom_schedule_enabled" class="ml-2 text-sm text-muted-foreground">Use a custom weekly schedule for this event type</label>
+						</div>
+
+						{#if customScheduleEnabled}
+							<p class="text-xs text-subtle-foreground mb-3">
+								People can only book this event during these hours. Times are in your account timezone ({data.timezone}).
+							</p>
+							<WeeklyScheduleEditor bind:availability={scheduleAvailability} idPrefix="event-" />
+							<input type="hidden" name="weekly_schedule" value={JSON.stringify(scheduleAvailability)} />
+						{/if}
+					</div>
 
 					<!-- Scheduling Limits -->
 					<div class="border-t border-border pt-6">
